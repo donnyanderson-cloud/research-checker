@@ -462,4 +462,186 @@ else:
     2. **DOUBLE-CHECK PROTOCOL:** Do NOT declare information missing without looking closely. 
        - *Data Destruction Check:* Search the text specifically for keywords like "destroy", "delete", "shred", "erase", along with dates/months/years. If they provide a timeline/date and method, it PASSES.
        - *Prohibited Topics Check:* If they explicitly state they will not cover political, religious, or firearm topics, it PASSES.
-    3. **CHECK AGAINST SOURCE:** Compare the proposal specifically
+    3. **CHECK AGAINST SOURCE:** Compare the proposal specifically against the 'DISTRICT_STANDARDS' text provided below.
+    4. **EDUCATIONAL RATIONALE:** Explain **WHY** the revision is needed by citing the standards below.
+
+    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance. Do not provide specific rewrite examples.
+
+    **SOURCE OF TRUTH (DISTRICT STANDARDS):**
+    \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
+
+    **OUTPUT FORMAT:**
+    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
+
+    - IF `STATUS: PASSED`:
+      Provide a brief **Compliance Summary** (2-3 sentences) confirming alignment with Policy 6.4001 and BCS Procedures (e.g., participant consent, district benefit, non-interference, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
+
+    - IF `STATUS: REVISION NEEDED`:
+      Provide an **ACTION PLAN & RATIONALE** formatted as:
+      * **[Action Step 1]:** [Clear instruction to fix missing items]
+        * *Rationale:* "[Brief explanation citing the Standard text]"
+    """
+    
+    student_inputs = external_inputs
+
+# ==========================================
+# EXECUTION LOGIC (NEW google-genai SDK)
+# ==========================================
+if st.button("Run Compliance Check"):
+    if not api_key:
+        st.error("⚠️ Please enter a Google API Key in the sidebar.")
+    elif not researcher_name.strip() or not researcher_org.strip():
+        st.warning("⚠️ Please enter your Full Name and School / Institution above so they can be included on your clearance certificate.")
+    elif not student_inputs:
+        st.warning("Please upload at least one document.")
+    else:
+        status = st.empty() 
+        status.info("🔌 Connecting to AI Services...")
+        
+        client = genai.Client(api_key=api_key)
+        
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.1,
+            top_p=0.95,
+            top_k=40,
+            max_output_tokens=8192,
+            safety_settings=[
+                types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_ONLY_HIGH"),
+            ]
+        )
+
+        status.info("📄 Reading your PDF files...")
+        user_message = "Analyze the following documents for compliance:\n"
+        
+        total_chars = 0
+        for doc_type, content in student_inputs.items():
+            clean_content = str(content)[:40000]
+            total_chars += len(clean_content)
+            user_message += f"\n--- {doc_type} ---\n{clean_content}\n" 
+        
+        status.info(f"📤 Sending {total_chars} characters to Gemini AI...")
+
+        target_models = [
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite"
+        ]
+
+        response = None
+        success = False
+        connected_model = ""
+
+        with st.spinner("🤖 Analyzing documents..."):
+            for model_name in target_models:
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=user_message,
+                        config=config
+                    )
+                    success = True
+                    connected_model = model_name
+                    break 
+                except Exception:
+                    continue
+
+        if success and response:
+            status.empty()
+            st.toast(f"Connected to: {connected_model}", icon="⚡")
+            
+            raw_text = response.text.strip()
+            lines = raw_text.splitlines()
+            first_line = lines[0].upper() if lines else ""
+            
+            is_passed = (
+                ("PASSED" in first_line or "PASS" in first_line or "RECOMMEND FOR REVIEW" in first_line)
+                and "REVISION NEEDED" not in first_line
+            )
+            
+            # Strip the Line 1 status tag so it doesn't duplicate the color-coded banner
+            if len(lines) > 1 and "STATUS:" in first_line:
+                clean_body = "\n".join(lines[1:]).strip()
+            else:
+                clean_body = raw_text
+            
+            st.session_state["screening_result"] = {
+                "text": clean_body,
+                "passed": is_passed,
+                "mode": user_mode,
+                "date": datetime.now().strftime("%B %d, %Y"),
+                "researcher_name": researcher_name.strip(),
+                "researcher_org": researcher_org.strip(),
+                "files": uploaded_filenames
+            }
+        else:
+            status.error("❌ Connection Failed")
+            st.error("""
+            **All models failed.** Please check your Quota usage at https://ai.google.dev/usage. 
+            You may need to create a new API Key if your daily limit is reached.
+            """)
+
+# ==========================================
+# DISPLAY RESULTS & COLOR-CODED STATUS
+# ==========================================
+if "screening_result" in st.session_state and st.session_state["screening_result"]["mode"] == user_mode:
+    res = st.session_state["screening_result"]
+    
+    st.markdown("---")
+    st.caption("Screening Complete — Review your color-coded status below.")
+    
+    # 1. COLOR-CODED STATUS BANNER & PDF DOWNLOAD
+    if res["passed"]:
+        st.success(f"🟢 **STATUS: PASSED** — Pre-screening requirements met for **{res['researcher_name']}** ({res['researcher_org']}). Download your approval certificate below.")
+        
+        pdf_bytes = generate_approval_pdf(
+            res["mode"],
+            res["date"],
+            res["researcher_name"],
+            res["researcher_org"],
+            res.get("files", [])
+        )
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", res["researcher_name"]).strip("_") or "Researcher"
+        
+        st.download_button(
+            label="📄 Download Pre-Screening Approval Certificate (PDF)",
+            data=pdf_bytes,
+            file_name=f"{safe_name}_BCS_Approval_Certificate.pdf",
+            mime="application/pdf"
+        )
+    else:
+        st.error("🔴 **STATUS: REVISION NEEDED** — Please review and address the action items below before submitting.")
+
+    # 2. AI FEEDBACK DETAILS
+    st.markdown(res["text"])
+    
+    # 3. TAILORED NEXT STEPS (MATCHING OUTCOME)
+    st.markdown("---")
+    st.subheader("📬 Next Steps")
+    
+    if res["passed"]:
+        if user_mode == "AP Research Student":
+            st.info("""
+            **Your artifacts passed pre-screening:**
+            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
+            2. Submit your certificate and screened files to your **AP Research Teacher / School IRB** for final approval.
+            3. Ensure all file naming conventions are correct before submission.
+            """)
+        else:
+            st.info("""
+            **Your artifacts passed pre-screening:**
+            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
+            2. Email your certificate and screened files to Blount County Schools (**Research@blountk12.org**) for final District Committee review.
+            *⚠️ Make sure all file-sharing permissions are properly set prior to emailing.*
+            """)
+    else:
+        st.warning("""
+        **Action Required:**
+        * Review every bullet point in the **Action Plan** above.
+        * Update your original documents to address the missing policy or procedural requirements, and save them as new PDFs.
+        * **Re-run this check** until you receive a green **PASSED** status and your downloadable approval certificate.
+        """)
