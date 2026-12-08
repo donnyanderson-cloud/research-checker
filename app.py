@@ -6,6 +6,7 @@ from fpdf import FPDF
 from datetime import datetime
 import importlib.metadata
 import random
+import re
 import requests
 
 # --- PAGE CONFIGURATION ---
@@ -69,12 +70,12 @@ with st.sidebar:
     st.warning("🔒 **Privacy:** Do not upload files containing real participant names or PII.")
 
     # 3. APP UPDATES
-    with st.expander("🆕 App Updates (v4.2)"):
+    with st.expander("🆕 App Updates (v4.3)"):
         st.markdown("""
         **Latest Improvements:**
-        * ✨ **Cleaner Pass Results:** Passing proposals now display a concise Compliance Summary instead of unnecessary action steps.
+        * 🪪 **Researcher Identification on Certificate:** The PDF clearance certificate now displays the researcher's name, school/institution, and screened filenames.
+        * ✨ **Cleaner Pass Results:** Passing proposals display a concise Compliance Summary instead of unnecessary action steps.
         * 🟢 **Positive-Color Certificate Button:** Styled the PDF clearance download button in emerald green to match the Passed status.
-        * 📄 **PDF Clearance Certificate:** Passing proposals generate a downloadable PDF clearance form with tailored next steps.
         * ⚡ **Upgraded AI Engine:** Powered by `google-genai` and active Gemini models.
         """)
 
@@ -178,7 +179,7 @@ def sanitize_pdf_text(text):
         text = text.replace(orig, repl)
     return text.encode("latin-1", "replace").decode("latin-1")
 
-def generate_approval_pdf(mode, screen_date):
+def generate_approval_pdf(mode, screen_date, researcher_name, researcher_org, file_list):
     pdf = FPDF()
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -193,21 +194,26 @@ def generate_approval_pdf(mode, screen_date):
     pdf.set_font("Arial", "", 11)
     pdf.cell(190, 7, "Research Review Portal -- Pre-Screening Approval Certificate", ln=True, align="C")
 
-    pdf.ln(12)
-
-    # Status Box (Positive Emerald Green Tint)
+    # Status & Researcher Identification Box (Positive Emerald Green Tint)
     pdf.set_fill_color(232, 245, 233)
     pdf.set_draw_color(46, 125, 50)
-    pdf.rect(10, 42, 190, 24, style="DF")
+    pdf.rect(10, 42, 190, 38, style="DF")
     pdf.set_text_color(27, 94, 32)
     pdf.set_font("Arial", "B", 13)
     pdf.set_xy(14, 46)
     pdf.cell(182, 7, "PRE-SCREENING STATUS: PASSED", ln=True)
+
+    pdf.set_text_color(20, 45, 25)
+    pdf.set_font("Arial", "B", 10)
+    pdf.set_x(14)
+    pdf.cell(182, 6, f"Researcher: {sanitize_pdf_text(researcher_name)}", ln=True)
+    pdf.set_x(14)
+    pdf.cell(182, 6, f"School / Institution: {sanitize_pdf_text(researcher_org)}", ln=True)
     pdf.set_font("Arial", "", 10)
     pdf.set_x(14)
-    pdf.cell(182, 6, f"Date Screened: {screen_date}   |   Researcher Track: {sanitize_pdf_text(mode)}", ln=True)
+    pdf.cell(182, 6, f"Researcher Track: {sanitize_pdf_text(mode)}   |   Date Screened: {screen_date}", ln=True)
 
-    pdf.ln(10)
+    pdf.set_y(86)
     pdf.set_text_color(33, 33, 33)
 
     # Verification Statement
@@ -215,13 +221,21 @@ def generate_approval_pdf(mode, screen_date):
     pdf.cell(0, 8, "Compliance Verification Summary", ln=True)
     pdf.set_font("Arial", "", 10)
     verification_msg = (
-        "This document confirms that the researcher's submitted proposal packet, data collection "
-        "instruments, and participant consent forms were pre-screened through the Blount County Schools "
-        "(BCS) Research Review Portal. The artifacts demonstrated alignment with BCS Board Policy 6.4001, "
-        "the BCS Regulations and Procedures for Conducting Research Studies, and applicable federal privacy "
-        "and ethical standards."
+        f"This document confirms that the research artifacts submitted by {researcher_name} "
+        f"({researcher_org}) were pre-screened through the Blount County Schools (BCS) Research Review "
+        "Portal. The submitted materials demonstrated alignment with BCS Board Policy 6.4001, the BCS "
+        "Regulations and Procedures for Conducting Research Studies, and applicable federal privacy and "
+        "ethical standards."
     )
     pdf.multi_cell(0, 6, sanitize_pdf_text(verification_msg))
+
+    if file_list:
+        pdf.ln(3)
+        pdf.set_font("Arial", "B", 10)
+        pdf.cell(0, 6, "Screened Artifacts:", ln=True)
+        pdf.set_font("Arial", "", 9)
+        for fname in file_list:
+            pdf.cell(0, 5, sanitize_pdf_text(f"  - {fname}"), ln=True)
 
     pdf.ln(6)
 
@@ -299,6 +313,18 @@ if user_mode == "AP Research Student":
     
     st.markdown("**For BCS Students:** Screen your research documents against **Policy 6.4001** and **AP Ethics Standards**.&nbsp; Check the sidebar resource to **confirm file-naming standards** for each of your files.")
 
+    # Researcher Identification (Printed on Approval Certificate)
+    st.markdown("### Researcher Identification")
+    id_col1, id_col2 = st.columns(2)
+    with id_col1:
+        researcher_name = st.text_input("Student Researcher Full Name *", placeholder="e.g., Jane Doe", key="ap_res_name")
+    with id_col2:
+        researcher_org = st.selectbox(
+            "Home High School *",
+            ["Heritage High School", "William Blount High School", "Other BCS High School"],
+            key="ap_res_school"
+        )
+
     document_types = [
         "Research Proposal",
         "Survey / Interview Questions",
@@ -308,6 +334,7 @@ if user_mode == "AP Research Student":
     selected_docs = st.multiselect("Select documents to screen:", document_types, default=["Research Proposal"])
     
     student_inputs = {}
+    uploaded_filenames = []
 
     if "Research Proposal" in selected_docs:
         st.markdown("### 1. Research Proposal")
@@ -316,6 +343,7 @@ if user_mode == "AP Research Student":
             combined_text = ""
             for f in prop_files:
                 combined_text += extract_text(f) + "\n\n"
+                uploaded_filenames.append(f.name)
             student_inputs["PROPOSAL"] = combined_text
 
     if "Survey / Interview Questions" in selected_docs:
@@ -325,21 +353,29 @@ if user_mode == "AP Research Student":
         if input_method == "Paste Text":
             st.info("💡 Tip: For Google Forms, Ctrl+A -> Copy -> Paste here.")
             text = st.text_area("Paste text here:", height=200, key="ap_survey_text")
-            if text: student_inputs["SURVEY"] = text
+            if text:
+                student_inputs["SURVEY"] = text
+                uploaded_filenames.append("Survey / Interview Script (Pasted Text)")
         else:
             file = st.file_uploader("Upload Survey PDF", type="pdf", key="ap_survey_file")
-            if file: student_inputs["SURVEY"] = extract_text(file)
+            if file:
+                student_inputs["SURVEY"] = extract_text(file)
+                uploaded_filenames.append(file.name)
 
     if "Participant Consent Forms (Parent or Adult)" in selected_docs:
         st.markdown("### 3. Participant Consent Forms")
         st.caption("Upload Parent Permission (for Minors) OR Adult Consent (for 18+).")
         file = st.file_uploader("Upload Consent PDF", type="pdf", key="ap_consent")
-        if file: student_inputs["CONSENT_FORMS"] = extract_text(file)
+        if file:
+            student_inputs["CONSENT_FORMS"] = extract_text(file)
+            uploaded_filenames.append(file.name)
 
     if "Principal/District Permission Forms" in selected_docs:
         st.markdown("### 4. Principal/District Permission Forms")
         file = st.file_uploader("Upload Permission Form (PDF)", type="pdf", key="ap_perm")
-        if file: student_inputs["PERMISSION_FORM"] = extract_text(file)
+        if file:
+            student_inputs["PERMISSION_FORM"] = extract_text(file)
+            uploaded_filenames.append(file.name)
 
     # --- ENHANCED SYSTEM PROMPT (STUDENT) ---
     system_prompt = f"""
@@ -382,7 +418,16 @@ else:
     st.info("### 📋 Criteria for External Proposals")
     st.markdown("All research requests involving Blount County Schools (BCS) are critiqued against District Standards (Policy 6.4001).&nbsp; Check the sidebar resource to **confirm file-naming standards** for each of your files.")
 
+    # Researcher Identification (Printed on Approval Certificate)
+    st.markdown("### Researcher Identification")
+    id_col1, id_col2 = st.columns(2)
+    with id_col1:
+        researcher_name = st.text_input("Principal Investigator / Researcher Full Name *", placeholder="e.g., Dr. Robert Smith", key="ext_res_name")
+    with id_col2:
+        researcher_org = st.text_input("Affiliated University / Institution *", placeholder="e.g., University of Tennessee", key="ext_res_inst")
+
     external_inputs = {}
+    uploaded_filenames = []
     
     col1, col2 = st.columns(2)
     with col1:
@@ -393,6 +438,7 @@ else:
             combined_text = ""
             for f in prop_files:
                 combined_text += extract_text(f) + "\n\n"
+                uploaded_filenames.append(f.name)
             external_inputs["FULL_PROPOSAL"] = combined_text
 
     with col2:
@@ -403,6 +449,7 @@ else:
             combined_text = ""
             for f in inst_files:
                 combined_text += extract_text(f) + "\n\n"
+                uploaded_filenames.append(f.name)
             external_inputs["INSTRUMENTS"] = combined_text
 
     # --- ENHANCED SYSTEM PROMPT (EXTERNAL) ---
@@ -415,175 +462,4 @@ else:
     2. **DOUBLE-CHECK PROTOCOL:** Do NOT declare information missing without looking closely. 
        - *Data Destruction Check:* Search the text specifically for keywords like "destroy", "delete", "shred", "erase", along with dates/months/years. If they provide a timeline/date and method, it PASSES.
        - *Prohibited Topics Check:* If they explicitly state they will not cover political, religious, or firearm topics, it PASSES.
-    3. **CHECK AGAINST SOURCE:** Compare the proposal specifically against the 'DISTRICT_STANDARDS' text provided below.
-    4. **EDUCATIONAL RATIONALE:** Explain **WHY** the revision is needed by citing the standards below.
-
-    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance. Do not provide specific rewrite examples.
-
-    **SOURCE OF TRUTH (DISTRICT STANDARDS):**
-    \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
-
-    **OUTPUT FORMAT:**
-    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
-
-    - IF `STATUS: PASSED`:
-      Provide a brief **Compliance Summary** (2-3 sentences) confirming alignment with Policy 6.4001 and BCS Procedures (e.g., participant consent, district benefit, non-interference, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
-
-    - IF `STATUS: REVISION NEEDED`:
-      Provide an **ACTION PLAN & RATIONALE** formatted as:
-      * **[Action Step 1]:** [Clear instruction to fix missing items]
-        * *Rationale:* "[Brief explanation citing the Standard text]"
-    """
-    
-    student_inputs = external_inputs
-
-# ==========================================
-# EXECUTION LOGIC (NEW google-genai SDK)
-# ==========================================
-if st.button("Run Compliance Check"):
-    if not api_key:
-        st.error("⚠️ Please enter a Google API Key in the sidebar.")
-    elif not student_inputs:
-        st.warning("Please upload at least one document.")
-    else:
-        status = st.empty() 
-        status.info("🔌 Connecting to AI Services...")
-        
-        client = genai.Client(api_key=api_key)
-        
-        config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=0.1,
-            top_p=0.95,
-            top_k=40,
-            max_output_tokens=8192,
-            safety_settings=[
-                types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH"),
-                types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_ONLY_HIGH"),
-                types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_ONLY_HIGH"),
-                types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_ONLY_HIGH"),
-            ]
-        )
-
-        status.info("📄 Reading your PDF files...")
-        user_message = "Analyze the following documents for compliance:\n"
-        
-        total_chars = 0
-        for doc_type, content in student_inputs.items():
-            clean_content = str(content)[:40000]
-            total_chars += len(clean_content)
-            user_message += f"\n--- {doc_type} ---\n{clean_content}\n" 
-        
-        status.info(f"📤 Sending {total_chars} characters to Gemini AI...")
-
-        target_models = [
-            "gemini-3.5-flash-lite",
-            "gemini-4-hydrogen",
-            "gemini-3.1-flash-lite",
-            "gemini-2.5-flash-lite"
-        ]
-
-        response = None
-        success = False
-        connected_model = ""
-
-        with st.spinner("🤖 Analyzing documents..."):
-            for model_name in target_models:
-                try:
-                    response = client.models.generate_content(
-                        model=model_name,
-                        contents=user_message,
-                        config=config
-                    )
-                    success = True
-                    connected_model = model_name
-                    break 
-                except Exception:
-                    continue
-
-        if success and response:
-            status.empty()
-            st.toast(f"Connected to: {connected_model}", icon="⚡")
-            
-            raw_text = response.text.strip()
-            lines = raw_text.splitlines()
-            first_line = lines[0].upper() if lines else ""
-            
-            is_passed = (
-                ("PASSED" in first_line or "PASS" in first_line or "RECOMMEND FOR REVIEW" in first_line)
-                and "REVISION NEEDED" not in first_line
-            )
-            
-            # Strip the Line 1 status tag so it doesn't duplicate the color-coded banner
-            if len(lines) > 1 and "STATUS:" in first_line:
-                clean_body = "\n".join(lines[1:]).strip()
-            else:
-                clean_body = raw_text
-            
-            st.session_state["screening_result"] = {
-                "text": clean_body,
-                "passed": is_passed,
-                "mode": user_mode,
-                "date": datetime.now().strftime("%B %d, %Y")
-            }
-        else:
-            status.error("❌ Connection Failed")
-            st.error("""
-            **All models failed.** Please check your Quota usage at https://ai.google.dev/usage. 
-            You may need to create a new API Key if your daily limit is reached.
-            """)
-
-# ==========================================
-# DISPLAY RESULTS & COLOR-CODED STATUS
-# ==========================================
-if "screening_result" in st.session_state and st.session_state["screening_result"]["mode"] == user_mode:
-    res = st.session_state["screening_result"]
-    
-    st.markdown("---")
-    st.caption("Screening Complete — Review your color-coded status below.")
-    
-    # 1. COLOR-CODED STATUS BANNER & PDF DOWNLOAD
-    if res["passed"]:
-        st.success("🟢 **STATUS: PASSED** — Pre-screening requirements met! Download your approval certificate below.")
-        
-        pdf_bytes = generate_approval_pdf(res["mode"], res["date"])
-        file_prefix = "BCS_AP_Research" if res["mode"] == "AP Research Student" else "BCS_External_Research"
-        
-        st.download_button(
-            label="📄 Download Pre-Screening Approval Certificate (PDF)",
-            data=pdf_bytes,
-            file_name=f"{file_prefix}_Approval_Certificate.pdf",
-            mime="application/pdf"
-        )
-    else:
-        st.error("🔴 **STATUS: REVISION NEEDED** — Please review and address the action items below before submitting.")
-
-    # 2. AI FEEDBACK DETAILS
-    st.markdown(res["text"])
-    
-    # 3. TAILORED NEXT STEPS (MATCHING OUTCOME)
-    st.markdown("---")
-    st.subheader("📬 Next Steps")
-    
-    if res["passed"]:
-        if user_mode == "AP Research Student":
-            st.info("""
-            **Your artifacts passed pre-screening:**
-            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
-            2. Submit your certificate and screened files to your **AP Research Teacher / School IRB** for final approval.
-            3. Ensure all file naming conventions are correct before submission.
-            """)
-        else:
-            st.info("""
-            **Your artifacts passed pre-screening:**
-            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
-            2. Email your certificate and screened files to Blount County Schools (**Research@blountk12.org**) for final District Committee review.
-            *⚠️ Make sure all file-sharing permissions are properly set prior to emailing.*
-            """)
-    else:
-        st.warning("""
-        **Action Required:**
-        * Review every bullet point in the **Action Plan** above.
-        * Update your original documents to address the missing policy or procedural requirements, and save them as new PDFs.
-        * **Re-run this check** until you receive a green **PASSED** status and your downloadable approval certificate.
-        """)
+    3. **CHECK AGAINST SOURCE:** Compare the proposal specifically
