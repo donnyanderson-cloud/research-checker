@@ -1,10 +1,13 @@
 import streamlit as st
 from google import genai
 from google.genai import types
+from pydantic import BaseModel, Field
+from typing import Literal
 from PyPDF2 import PdfReader
 from fpdf import FPDF
 from datetime import datetime
 import importlib.metadata
+import json
 import random
 import re
 import requests
@@ -31,6 +34,11 @@ st.markdown("""
         color: #ffffff !important;
         border: 1px solid #144318 !important;
     }
+    div.stDownloadButton > button:disabled {
+        background-color: #cccccc !important;
+        color: #666666 !important;
+        border: 1px solid #bbbbbb !important;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -52,6 +60,21 @@ DISTRICT_STANDARDS_TEXT = get_live_standards()
 # END ADMIN SECTION
 # ==========================================
 
+# --- STRUCTURED AI OUTPUT SCHEMA ---
+class ComplianceReview(BaseModel):
+    status: Literal["PASSED", "REVISION NEEDED"] = Field(
+        description="PASSED if all policy and procedural requirements are met; otherwise REVISION NEEDED."
+    )
+    researcher_name: str = Field(
+        description="Full name of the student researcher or principal investigator extracted from the uploaded documents, or an empty string if not stated."
+    )
+    researcher_org: str = Field(
+        description="High school name (for AP students) or university/institution name (for external researchers) extracted from the uploaded documents, or an empty string if not stated."
+    )
+    feedback_markdown: str = Field(
+        description="If PASSED: a concise 2-3 sentence Compliance Summary confirming verified elements (do NOT include action steps). If REVISION NEEDED: a bulleted Action Plan explaining each required fix and its policy rationale."
+    )
+
 # --- SIDEBAR: GLOBAL SETTINGS ---
 with st.sidebar:
     st.header("⚙️ Configuration")
@@ -70,13 +93,13 @@ with st.sidebar:
     st.warning("🔒 **Privacy:** Do not upload files containing real participant names or PII.")
 
     # 3. APP UPDATES
-    with st.expander("🆕 App Updates (v4.3)"):
+    with st.expander("🆕 App Updates (v4.4)"):
         st.markdown("""
         **Latest Improvements:**
-        * 🪪 **Researcher Identification on Certificate:** The PDF clearance certificate now displays the researcher's name, school/institution, and screened filenames.
+        * 🪪 **Auto-Extracted Certificate Details:** Automatically pulls researcher name and school/institution from uploaded PDFs upon passing, with editable confirmation boxes before download.
         * ✨ **Cleaner Pass Results:** Passing proposals display a concise Compliance Summary instead of unnecessary action steps.
         * 🟢 **Positive-Color Certificate Button:** Styled the PDF clearance download button in emerald green to match the Passed status.
-        * ⚡ **Upgraded AI Engine:** Powered by `google-genai` and active Gemini models.
+        * ⚡ **Upgraded AI Engine:** Powered by `google-genai` structured outputs and active Gemini models.
         """)
 
     # 4. FILE NAMING GUIDE
@@ -313,18 +336,6 @@ if user_mode == "AP Research Student":
     
     st.markdown("**For BCS Students:** Screen your research documents against **Policy 6.4001** and **AP Ethics Standards**.&nbsp; Check the sidebar resource to **confirm file-naming standards** for each of your files.")
 
-    # Researcher Identification (Printed on Approval Certificate)
-    st.markdown("### Researcher Identification")
-    id_col1, id_col2 = st.columns(2)
-    with id_col1:
-        researcher_name = st.text_input("Student Researcher Full Name *", placeholder="e.g., Jane Doe", key="ap_res_name")
-    with id_col2:
-        researcher_org = st.selectbox(
-            "Home High School *",
-            ["Heritage High School", "William Blount High School", "Other BCS High School"],
-            key="ap_res_school"
-        )
-
     document_types = [
         "Research Proposal",
         "Survey / Interview Questions",
@@ -381,7 +392,7 @@ if user_mode == "AP Research Student":
     system_prompt = f"""
     ROLE: A helpful, encouraging AP Research Mentor and Compliance Guide.
     
-    INSTRUCTION: Review the student proposal for compliance with Policy 6.4001, AP Ethics, and the specific District Standards provided below.
+    INSTRUCTION: Review the student proposal for compliance with Policy 6.4001, AP Ethics, and the specific District Standards provided below. Also extract the student researcher's full name and high school from the documents if present.
     
     **TONE GUIDE:** Be clear, encouraging, and supportive. Use "We" and "You".
     
@@ -398,14 +409,9 @@ if user_mode == "AP Research Student":
     **SOURCE OF TRUTH (DISTRICT STANDARDS):**
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
     
-    **OUTPUT FORMAT:**
-    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
-
-    - IF `STATUS: PASSED`:
-      Provide a brief, encouraging **Compliance Summary** (2-3 sentences) confirming the specific elements verified (e.g., appropriate participant consent, prohibited topics statement, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
-
-    - IF `STATUS: REVISION NEEDED`:
-      Provide an **ACTION PLAN** formatted as:
+    **FEEDBACK FIELD INSTRUCTIONS:**
+    - If `status` is `PASSED`: In `feedback_markdown`, provide a brief, encouraging **Compliance Summary** (2-3 sentences) confirming the specific elements verified (e.g., appropriate participant consent, prohibited topics statement, and data destruction date/method). Do NOT include action steps.
+    - If `status` is `REVISION NEEDED`: In `feedback_markdown`, provide a bulleted **Action Plan** formatted as:
       * **[Action Item 1]:** [Clear, simple instruction to fix the missing item]
         * *Why is this needed?* "[Simple explanation citing the Policy text above]"
     """
@@ -417,14 +423,6 @@ else:
     st.title("🏛️ External Research Proposal Review")
     st.info("### 📋 Criteria for External Proposals")
     st.markdown("All research requests involving Blount County Schools (BCS) are critiqued against District Standards (Policy 6.4001).&nbsp; Check the sidebar resource to **confirm file-naming standards** for each of your files.")
-
-    # Researcher Identification (Printed on Approval Certificate)
-    st.markdown("### Researcher Identification")
-    id_col1, id_col2 = st.columns(2)
-    with id_col1:
-        researcher_name = st.text_input("Principal Investigator / Researcher Full Name *", placeholder="e.g., Dr. Robert Smith", key="ext_res_name")
-    with id_col2:
-        researcher_org = st.text_input("Affiliated University / Institution *", placeholder="e.g., University of Tennessee", key="ext_res_inst")
 
     external_inputs = {}
     uploaded_filenames = []
@@ -455,7 +453,7 @@ else:
     # --- ENHANCED SYSTEM PROMPT (EXTERNAL) ---
     system_prompt = f"""
     ROLE: Research Committee Reviewer for Blount County Schools (BCS).
-    TASK: Analyze the external research proposal against Board Policy 6.4001 and the updated Regulations provided below.
+    TASK: Analyze the external research proposal against Board Policy 6.4001 and the updated Regulations provided below. Also extract the Principal Investigator's full name and affiliated university/institution from the documents if present.
 
     **REVIEW STRATEGY & ANTI-HALLUCINATION PROTOCOL:**
     1. **SUBJECT TRIAGE:** Determine if the participants are MINORS or ADULTS. Check for appropriate consent.
@@ -470,14 +468,9 @@ else:
     **SOURCE OF TRUTH (DISTRICT STANDARDS):**
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
 
-    **OUTPUT FORMAT:**
-    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
-
-    - IF `STATUS: PASSED`:
-      Provide a brief **Compliance Summary** (2-3 sentences) confirming alignment with Policy 6.4001 and BCS Procedures (e.g., participant consent, district benefit, non-interference, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
-
-    - IF `STATUS: REVISION NEEDED`:
-      Provide an **ACTION PLAN & RATIONALE** formatted as:
+    **FEEDBACK FIELD INSTRUCTIONS:**
+    - If `status` is `PASSED`: In `feedback_markdown`, provide a brief **Compliance Summary** (2-3 sentences) confirming alignment with Policy 6.4001 and BCS Procedures (e.g., participant consent, district benefit, non-interference, and data destruction date/method). Do NOT include action steps.
+    - If `status` is `REVISION NEEDED`: In `feedback_markdown`, provide a bulleted **Action Plan & Rationale** formatted as:
       * **[Action Step 1]:** [Clear instruction to fix missing items]
         * *Rationale:* "[Brief explanation citing the Standard text]"
     """
@@ -490,8 +483,6 @@ else:
 if st.button("Run Compliance Check"):
     if not api_key:
         st.error("⚠️ Please enter a Google API Key in the sidebar.")
-    elif not researcher_name.strip() or not researcher_org.strip():
-        st.warning("⚠️ Please enter your Full Name and School / Institution above so they can be included on your clearance certificate.")
     elif not student_inputs:
         st.warning("Please upload at least one document.")
     else:
@@ -506,6 +497,8 @@ if st.button("Run Compliance Check"):
             top_p=0.95,
             top_k=40,
             max_output_tokens=8192,
+            response_mime_type="application/json",
+            response_schema=ComplianceReview,
             safety_settings=[
                 types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH"),
                 types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_ONLY_HIGH"),
@@ -515,7 +508,7 @@ if st.button("Run Compliance Check"):
         )
 
         status.info("📄 Reading your PDF files...")
-        user_message = "Analyze the following documents for compliance:\n"
+        user_message = "Analyze the following documents for compliance and extract the researcher name and school/institution:\n"
         
         total_chars = 0
         for doc_type, content in student_inputs.items():
@@ -554,28 +547,19 @@ if st.button("Run Compliance Check"):
             status.empty()
             st.toast(f"Connected to: {connected_model}", icon="⚡")
             
-            raw_text = response.text.strip()
-            lines = raw_text.splitlines()
-            first_line = lines[0].upper() if lines else ""
-            
-            is_passed = (
-                ("PASSED" in first_line or "PASS" in first_line or "RECOMMEND FOR REVIEW" in first_line)
-                and "REVISION NEEDED" not in first_line
-            )
-            
-            # Strip the Line 1 status tag so it doesn't duplicate the color-coded banner
-            if len(lines) > 1 and "STATUS:" in first_line:
-                clean_body = "\n".join(lines[1:]).strip()
-            else:
-                clean_body = raw_text
+            parsed_review = response.parsed
+            if parsed_review is None:
+                data = json.loads(response.text)
+                parsed_review = ComplianceReview(**data)
             
             st.session_state["screening_result"] = {
-                "text": clean_body,
-                "passed": is_passed,
+                "run_id": datetime.now().strftime("%Y%m%d%H%M%S"),
+                "text": parsed_review.feedback_markdown.strip(),
+                "passed": parsed_review.status == "PASSED",
                 "mode": user_mode,
                 "date": datetime.now().strftime("%B %d, %Y"),
-                "researcher_name": researcher_name.strip(),
-                "researcher_org": researcher_org.strip(),
+                "researcher_name": parsed_review.researcher_name.strip(),
+                "researcher_org": parsed_review.researcher_org.strip(),
                 "files": uploaded_filenames
             }
         else:
@@ -594,24 +578,47 @@ if "screening_result" in st.session_state and st.session_state["screening_result
     st.markdown("---")
     st.caption("Screening Complete — Review your color-coded status below.")
     
-    # 1. COLOR-CODED STATUS BANNER & PDF DOWNLOAD
+    # 1. COLOR-CODED STATUS BANNER & AUTO-FILLED CERTIFICATE GENERATOR
     if res["passed"]:
-        st.success(f"🟢 **STATUS: PASSED** — Pre-screening requirements met for **{res['researcher_name']}** ({res['researcher_org']}). Download your approval certificate below.")
+        st.success("🟢 **STATUS: PASSED** — Pre-screening requirements met! Confirm your certificate details below and download your clearance PDF.")
+        
+        cert_col1, cert_col2 = st.columns(2)
+        with cert_col1:
+            cert_name = st.text_input(
+                "Researcher Name (for Certificate)",
+                value=res["researcher_name"],
+                placeholder="Enter full name",
+                key=f"cert_name_{res['run_id']}"
+            )
+        with cert_col2:
+            org_label = "High School (for Certificate)" if user_mode == "AP Research Student" else "University / Institution (for Certificate)"
+            org_placeholder = "e.g., Heritage High School" if user_mode == "AP Research Student" else "e.g., University of Tennessee"
+            cert_org = st.text_input(
+                org_label,
+                value=res["researcher_org"],
+                placeholder=org_placeholder,
+                key=f"cert_org_{res['run_id']}"
+            )
+        
+        ready_to_download = bool(cert_name.strip() and cert_org.strip())
+        if not ready_to_download:
+            st.info("ℹ️ Enter your Name and School / Institution above to enable your certificate download.")
         
         pdf_bytes = generate_approval_pdf(
             res["mode"],
             res["date"],
-            res["researcher_name"],
-            res["researcher_org"],
+            cert_name.strip() or "Researcher",
+            cert_org.strip() or "Institution",
             res.get("files", [])
         )
-        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", res["researcher_name"]).strip("_") or "Researcher"
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", cert_name.strip()).strip("_") or "Researcher"
         
         st.download_button(
             label="📄 Download Pre-Screening Approval Certificate (PDF)",
             data=pdf_bytes,
             file_name=f"{safe_name}_BCS_Approval_Certificate.pdf",
-            mime="application/pdf"
+            mime="application/pdf",
+            disabled=not ready_to_download
         )
     else:
         st.error("🔴 **STATUS: REVISION NEEDED** — Please review and address the action items below before submitting.")
