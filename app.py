@@ -1,5 +1,6 @@
 import streamlit as st
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from PyPDF2 import PdfReader
 import importlib.metadata
 import random
@@ -19,7 +20,6 @@ st.set_page_config(
 @st.cache_data(ttl=3600)
 def get_live_standards():
     try:
-        # Live link to the Google Doc export
         doc_url = "https://docs.google.com/document/d/17MidI3WAEx97bgsHql8r5L3s_-oK2Ackx2L8Dw3LQzg/export?format=txt"
         response = requests.get(doc_url)
         response.raise_for_status() 
@@ -27,7 +27,6 @@ def get_live_standards():
     except Exception as e:
         return f"Error loading standards: {e}. Please ensure the Google Doc is set to 'Anyone with the link can view'."
 
-# Fetch the standards when the app loads
 DISTRICT_STANDARDS_TEXT = get_live_standards()
 # ==========================================
 # END ADMIN SECTION
@@ -51,17 +50,18 @@ with st.sidebar:
     st.warning("🔒 **Privacy:** Do not upload files containing real participant names or PII.")
 
     # 3. APP UPDATES
-    with st.expander("🆕 App Updates (v3.5)"):
+    with st.expander("🆕 App Updates (v4.0)"):
         st.markdown("""
         **Latest Improvements:**
+        * ⚡ **Upgraded AI Engine:** Migrated to the new `google-genai` SDK and active Gemini 3.5 / 4 models for faster, more reliable screening.
         * 🔍 **Enhanced AI Scanning:** Improved text extraction to prevent the AI from missing dates or data destruction methods.
-        * 📋 **New Procedures Link:** Direct access to the official BCS Research Regulations document.
+        * 📋 **Live Procedures Sync:** Automatically pulls the latest BCS Research Regulations document.
         * 🏆 **Exemplar Library:** Model proposals to help you start.
         """)
 
     # 4. FILE NAMING GUIDE
     with st.expander("📂 File Naming Standards"):
-        st.info("💡 **Pro Tip for a Fast Pass:** The AI looks for *explicit* alignment. Don't just imply you will be safe; clearly state: *'In accordance with Policy 6.4001, I will...'*" )
+        st.info("💡 **Pro Tip for a Fast Pass:** The AI looks for *explicit* alignment. Don't just imply you will be safe; clearly state: *'In accordance with Policy 6.4001, I will...'*")
         
         if user_mode == "AP Research Student":
             st.markdown("""
@@ -70,14 +70,20 @@ with st.sidebar:
             
             **Required Format:**
             `Last name, First name - [Document Type]`
+            
+            **Copy/Paste Templates:**
+            * `Smith, John - Research Proposal`
+            * `McCall, Debbie - Survey - Interview Questions`
+            * `Wolfe-Miller, LaDonna - Parent Permission Form`
+            * `Jones, Tommy - Principal-District Permission Forms`
             """)
         else:
             st.markdown("""
             **For External Review:**
             Please include your Name, Institution, and Year:
             
-            * `Lastname_Institution_Proposal_2025.pdf`
-            * `Lastname_Institution_Instruments_2025.pdf`
+            * `Lastname_Institution_Proposal_2027.pdf`
+            * `Lastname_Institution_Instruments_2027.pdf`
             """)
 
     # 5. RESOURCES
@@ -101,7 +107,15 @@ with st.sidebar:
         key_pool = st.secrets["DISTRICT_KEYS"]
         district_key = random.choice(key_pool)
         api_key = district_key
-        st.success(f"✅ District License Active")
+        st.success("✅ District License Active")
+        if user_mode == "AP Research Student":
+            with st.expander("🚀 Performance Boost (Use Your Own Key)"):
+                st.info("Classroom blocked? Use your own free key to bypass the wait.")
+                st.link_button("1. Get Free API Key ↗️", "https://aistudio.google.com/app/apikey")
+                user_key = st.text_input("Paste your personal key:", type="password")
+                if user_key:
+                    api_key = user_key
+                    st.success("✅ Using Personal Key")
     elif "GOOGLE_API_KEY" in st.secrets:
         api_key = st.secrets["GOOGLE_API_KEY"]
         st.success("✅ District License Active")
@@ -116,10 +130,10 @@ with st.sidebar:
     # 7. DIAGNOSTICS
     if user_mode == "AP Research Student":
         try:
-            lib_ver = importlib.metadata.version("google-generativeai")
-        except:
+            lib_ver = importlib.metadata.version("google-genai")
+        except Exception:
             lib_ver = "Unknown"
-        st.caption(f"⚙️ System Version: {lib_ver}")
+        st.caption(f"⚙️ System Version: google-genai {lib_ver}")
 
 # --- HELPER FUNCTION: ENHANCED PDF TEXT EXTRACTION ---
 def extract_text(uploaded_file):
@@ -129,9 +143,7 @@ def extract_text(uploaded_file):
         for page in reader.pages:
             extracted = page.extract_text()
             if extracted:
-                # Add a space to prevent words from merging when line breaks are removed
                 text += extracted + " " 
-        # Replace newlines with spaces so dates don't get squished into preceding words
         clean_text = text.replace('\n', ' ')
         return clean_text
     except Exception as e:
@@ -146,7 +158,7 @@ if user_mode == "AP Research Student":
     with col_logo:
         try:
             st.image("APlogo.png", width=100)
-        except:
+        except Exception:
             st.header("🛡️") 
             
     with col_text:
@@ -191,6 +203,7 @@ if user_mode == "AP Research Student":
         input_method = st.radio("Input Method:", ["Paste Text", "Upload PDF"], horizontal=True, key="ap_survey_toggle")
         
         if input_method == "Paste Text":
+            st.info("💡 Tip: For Google Forms, Ctrl+A -> Copy -> Paste here.")
             text = st.text_area("Paste text here:", height=200, key="ap_survey_text")
             if text: student_inputs["SURVEY"] = text
         else:
@@ -199,6 +212,7 @@ if user_mode == "AP Research Student":
 
     if "Participant Consent Forms (Parent or Adult)" in selected_docs:
         st.markdown("### 3. Participant Consent Forms")
+        st.caption("Upload Parent Permission (for Minors) OR Adult Consent (for 18+).")
         file = st.file_uploader("Upload Consent PDF", type="pdf", key="ap_consent")
         if file: student_inputs["CONSENT_FORMS"] = extract_text(file)
 
@@ -218,12 +232,12 @@ if user_mode == "AP Research Student":
     **REVIEW STRATEGY & ANTI-HALLUCINATION PROTOCOL:**
     1. **SUBJECT TRIAGE:** Determine if the participants are MINORS or ADULTS. Check for the appropriate consent form.
     2. **DOUBLE-CHECK PROTOCOL:** Do NOT declare information missing without looking closely. 
-       - *Data Destruction Check:* Search the text specifically for keywords like "destroy", "delete", "shred", "erase", along with dates/months/years. If they say "deleted by May 2026", it PASSES. Do NOT fail them falsely.
+       - *Data Destruction Check:* Search the text specifically for keywords like "destroy", "delete", "shred", "erase", along with dates/months/years. If they provide a specific date and method, it PASSES. Do NOT fail them falsely.
        - *Prohibited Topics Check:* If they explicitly state they will not cover political, religious, or firearm topics, it PASSES.
     3. **CHECK AGAINST SOURCE:** Compare the student's work specifically against the 'DISTRICT_STANDARDS' text provided below.
     4. **EDUCATIONAL RATIONALE:** Explain the "Why" simply.
     
-    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance, not grammar.
+    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance, not grammar. Do NOT rewrite the student's text.
     
     **SOURCE OF TRUTH (DISTRICT STANDARDS):**
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
@@ -241,13 +255,14 @@ if user_mode == "AP Research Student":
 else:
     st.title("🏛️ External Research Proposal Review")
     st.info("### 📋 Criteria for External Proposals")
-    st.markdown("All research requests involving Blount County Schools (BCS) are critiqued against District Standards (Policy 6.4001).")
+    st.markdown("All research requests involving Blount County Schools (BCS) are critiqued against District Standards (Policy 6.4001).&nbsp; Check the sidebar resource to **confirm file-naming standards** for each of your files.")
 
     external_inputs = {}
     
     col1, col2 = st.columns(2)
     with col1:
         st.markdown("### 1. Main Proposal Packet")
+        st.caption("Purpose, Methodology, Benefit, Logistics.")
         prop_files = st.file_uploader("Upload Full Proposal (PDFs)", type="pdf", key="ext_prop", accept_multiple_files=True)
         if prop_files:
             combined_text = ""
@@ -257,6 +272,7 @@ else:
 
     with col2:
         st.markdown("### 2. Instruments & Consents")
+        st.caption("Surveys, Protocols, Consent Forms.")
         inst_files = st.file_uploader("Upload Instruments (PDFs)", type="pdf", key="ext_inst", accept_multiple_files=True)
         if inst_files:
             combined_text = ""
@@ -277,7 +293,7 @@ else:
     3. **CHECK AGAINST SOURCE:** Compare the proposal specifically against the 'DISTRICT_STANDARDS' text provided below.
     4. **EDUCATIONAL RATIONALE:** Explain **WHY** the revision is needed by citing the standards below.
 
-    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance.
+    **STRICT CONSTRAINTS:** Focus ONLY on regulatory compliance. Do not provide specific rewrite examples.
 
     **SOURCE OF TRUTH (DISTRICT STANDARDS):**
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
@@ -292,7 +308,7 @@ else:
     student_inputs = external_inputs
 
 # ==========================================
-# EXECUTION LOGIC
+# EXECUTION LOGIC (NEW google-genai SDK)
 # ==========================================
 if st.button("Run Compliance Check"):
     if not api_key:
@@ -302,24 +318,25 @@ if st.button("Run Compliance Check"):
     else:
         status = st.empty() 
         status.info("🔌 Connecting to AI Services...")
-        genai.configure(api_key=api_key)
         
-        generation_config = {
-            "temperature": 0.1,  # Lowered temperature slightly to make it more factual/less hallucination-prone
-            "top_p": 0.95, 
-            "top_k": 40, 
-            "max_output_tokens": 8192
-        }
+        client = genai.Client(api_key=api_key)
         
-        safety_settings = [
-            {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_ONLY_HIGH"},
-            {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_ONLY_HIGH"},
-            {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_ONLY_HIGH"},
-            {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_ONLY_HIGH"},
-        ]
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.1,
+            top_p=0.95,
+            top_k=40,
+            max_output_tokens=8192,
+            safety_settings=[
+                types.SafetySetting(category="HARM_CATEGORY_HARASSMENT", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_HATE_SPEECH", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold="BLOCK_ONLY_HIGH"),
+                types.SafetySetting(category="HARM_CATEGORY_DANGEROUS_CONTENT", threshold="BLOCK_ONLY_HIGH"),
+            ]
+        )
 
         status.info("📄 Reading your PDF files...")
-        user_message = f"{system_prompt}\n\nAnalyze the following documents:\n"
+        user_message = "Analyze the following documents for compliance:\n"
         
         total_chars = 0
         for doc_type, content in student_inputs.items():
@@ -329,30 +346,30 @@ if st.button("Run Compliance Check"):
         
         status.info(f"📤 Sending {total_chars} characters to Gemini AI...")
 
+        # Active, high-throughput models (ordered by speed/efficiency)
         target_models = [
-            "gemini-2.5-flash-lite",      
-            "gemini-flash-lite-latest",   
-            "gemini-2.0-flash-lite",      
-            "gemini-2.5-flash"            
+            "gemini-3.5-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite"
         ]
 
         response = None
         success = False
         connected_model = ""
 
-        with st.spinner("🤖 Connecting..."):
+        with st.spinner("🤖 Analyzing documents..."):
             for model_name in target_models:
                 try:
-                    model = genai.GenerativeModel(
-                        model_name=model_name, 
-                        generation_config=generation_config, 
-                        safety_settings=safety_settings
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=user_message,
+                        config=config
                     )
-                    response = model.generate_content(user_message)
                     success = True
                     connected_model = model_name
                     break 
-                except Exception as e:
+                except Exception:
                     continue
 
         if success and response:
