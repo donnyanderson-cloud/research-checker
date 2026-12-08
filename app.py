@@ -16,6 +16,23 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+# --- CUSTOM CSS: POSITIVE GREEN DOWNLOAD BUTTON ---
+st.markdown("""
+    <style>
+    div.stDownloadButton > button {
+        background-color: #2e7d32 !important;
+        color: #ffffff !important;
+        border: 1px solid #1b5e20 !important;
+        font-weight: 600 !important;
+    }
+    div.stDownloadButton > button:hover {
+        background-color: #1b5e20 !important;
+        color: #ffffff !important;
+        border: 1px solid #144318 !important;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
 # ==========================================
 # 🛑 ADMIN SECTION: DISTRICT STANDARDS LIVE FETCH
 # ==========================================
@@ -52,13 +69,13 @@ with st.sidebar:
     st.warning("🔒 **Privacy:** Do not upload files containing real participant names or PII.")
 
     # 3. APP UPDATES
-    with st.expander("🆕 App Updates (v4.1)"):
+    with st.expander("🆕 App Updates (v4.2)"):
         st.markdown("""
         **Latest Improvements:**
-        * 📄 **PDF Clearance Certificate:** Passing proposals now generate a downloadable PDF clearance form with tailored next steps.
-        * 🎨 **Color-Coded Status:** Clear Green (Passed) vs. Red (Revision Needed) banners to eliminate confusion.
+        * ✨ **Cleaner Pass Results:** Passing proposals now display a concise Compliance Summary instead of unnecessary action steps.
+        * 🟢 **Positive-Color Certificate Button:** Styled the PDF clearance download button in emerald green to match the Passed status.
+        * 📄 **PDF Clearance Certificate:** Passing proposals generate a downloadable PDF clearance form with tailored next steps.
         * ⚡ **Upgraded AI Engine:** Powered by `google-genai` and active Gemini models.
-        * 📋 **Live Procedures Sync:** Automatically pulls the latest BCS Research Regulations document.
         """)
 
     # 4. FILE NAMING GUIDE
@@ -166,8 +183,8 @@ def generate_approval_pdf(mode, screen_date):
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
 
-    # Header Banner
-    pdf.set_fill_color(24, 62, 108)  # BCS Navy Blue
+    # Header Banner (BCS Navy Blue)
+    pdf.set_fill_color(24, 62, 108)
     pdf.rect(10, 10, 190, 26, style="F")
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Arial", "B", 16)
@@ -178,7 +195,7 @@ def generate_approval_pdf(mode, screen_date):
 
     pdf.ln(12)
 
-    # Status Box (Green Tint)
+    # Status Box (Positive Emerald Green Tint)
     pdf.set_fill_color(232, 245, 233)
     pdf.set_draw_color(46, 125, 50)
     pdf.rect(10, 42, 190, 24, style="DF")
@@ -346,9 +363,14 @@ if user_mode == "AP Research Student":
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
     
     **OUTPUT FORMAT:**
-    - STATUS: [✅ PASS] or [❌ REVISION NEEDED]
-    - ACTION PLAN:
-      * **[Action Item 1]:** [Clear, simple instruction]
+    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
+
+    - IF `STATUS: PASSED`:
+      Provide a brief, encouraging **Compliance Summary** (2-3 sentences) confirming the specific elements verified (e.g., appropriate participant consent, prohibited topics statement, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
+
+    - IF `STATUS: REVISION NEEDED`:
+      Provide an **ACTION PLAN** formatted as:
+      * **[Action Item 1]:** [Clear, simple instruction to fix the missing item]
         * *Why is this needed?* "[Simple explanation citing the Policy text above]"
     """
 
@@ -401,9 +423,14 @@ else:
     **SOURCE OF TRUTH (DISTRICT STANDARDS):**
     \"\"\"{DISTRICT_STANDARDS_TEXT}\"\"\"
 
-    OUTPUT FORMAT:
-    - STATUS: [✅ RECOMMEND FOR REVIEW] or [❌ REVISION NEEDED]
-    - ACTION PLAN & RATIONALE:
+    **OUTPUT FORMAT:**
+    Line 1 MUST be strictly either `STATUS: PASSED` or `STATUS: REVISION NEEDED`.
+
+    - IF `STATUS: PASSED`:
+      Provide a brief **Compliance Summary** (2-3 sentences) confirming alignment with Policy 6.4001 and BCS Procedures (e.g., participant consent, district benefit, non-interference, and data destruction date/method). Do NOT include an Action Plan or Action Steps.
+
+    - IF `STATUS: REVISION NEEDED`:
+      Provide an **ACTION PLAN & RATIONALE** formatted as:
       * **[Action Step 1]:** [Clear instruction to fix missing items]
         * *Rationale:* "[Brief explanation citing the Standard text]"
     """
@@ -475,18 +502,26 @@ if st.button("Run Compliance Check"):
                     continue
 
         if success and response:
-            # Clear the progress banner (no confusing green box on completion)
             status.empty()
             st.toast(f"Connected to: {connected_model}", icon="⚡")
             
-            result_text = response.text
+            raw_text = response.text.strip()
+            lines = raw_text.splitlines()
+            first_line = lines[0].upper() if lines else ""
+            
             is_passed = (
-                ("✅ PASS" in result_text or "✅ RECOMMEND FOR REVIEW" in result_text)
-                and "❌ REVISION NEEDED" not in result_text
+                ("PASSED" in first_line or "PASS" in first_line or "RECOMMEND FOR REVIEW" in first_line)
+                and "REVISION NEEDED" not in first_line
             )
             
+            # Strip the Line 1 status tag so it doesn't duplicate the color-coded banner
+            if len(lines) > 1 and "STATUS:" in first_line:
+                clean_body = "\n".join(lines[1:]).strip()
+            else:
+                clean_body = raw_text
+            
             st.session_state["screening_result"] = {
-                "text": result_text,
+                "text": clean_body,
                 "passed": is_passed,
                 "mode": user_mode,
                 "date": datetime.now().strftime("%B %d, %Y")
@@ -518,8 +553,7 @@ if "screening_result" in st.session_state and st.session_state["screening_result
             label="📄 Download Pre-Screening Approval Certificate (PDF)",
             data=pdf_bytes,
             file_name=f"{file_prefix}_Approval_Certificate.pdf",
-            mime="application/pdf",
-            type="primary"
+            mime="application/pdf"
         )
     else:
         st.error("🔴 **STATUS: REVISION NEEDED** — Please review and address the action items below before submitting.")
