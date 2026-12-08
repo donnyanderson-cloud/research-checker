@@ -2,6 +2,8 @@ import streamlit as st
 from google import genai
 from google.genai import types
 from PyPDF2 import PdfReader
+from fpdf import FPDF
+from datetime import datetime
 import importlib.metadata
 import random
 import requests
@@ -50,13 +52,13 @@ with st.sidebar:
     st.warning("🔒 **Privacy:** Do not upload files containing real participant names or PII.")
 
     # 3. APP UPDATES
-    with st.expander("🆕 App Updates (v4.0)"):
+    with st.expander("🆕 App Updates (v4.1)"):
         st.markdown("""
         **Latest Improvements:**
-        * ⚡ **Upgraded AI Engine:** Migrated to the new `google-genai` SDK and active Gemini 3.5 / 4 models for faster, more reliable screening.
-        * 🔍 **Enhanced AI Scanning:** Improved text extraction to prevent the AI from missing dates or data destruction methods.
+        * 📄 **PDF Clearance Certificate:** Passing proposals now generate a downloadable PDF clearance form with tailored next steps.
+        * 🎨 **Color-Coded Status:** Clear Green (Passed) vs. Red (Revision Needed) banners to eliminate confusion.
+        * ⚡ **Upgraded AI Engine:** Powered by `google-genai` and active Gemini models.
         * 📋 **Live Procedures Sync:** Automatically pulls the latest BCS Research Regulations document.
-        * 🏆 **Exemplar Library:** Model proposals to help you start.
         """)
 
     # 4. FILE NAMING GUIDE
@@ -148,6 +150,107 @@ def extract_text(uploaded_file):
         return clean_text
     except Exception as e:
         return f"Error reading PDF: {e}"
+
+# --- HELPER FUNCTION: GENERATE APPROVAL CLEARANCE PDF ---
+def sanitize_pdf_text(text):
+    replacements = {
+        "\u2014": "--", "\u2013": "-", "\u2018": "'", "\u2019": "'",
+        "\u201c": '"', "\u201d": '"', "\u2022": "-", "\u2026": "..."
+    }
+    for orig, repl in replacements.items():
+        text = text.replace(orig, repl)
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+def generate_approval_pdf(mode, screen_date):
+    pdf = FPDF()
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+
+    # Header Banner
+    pdf.set_fill_color(24, 62, 108)  # BCS Navy Blue
+    pdf.rect(10, 10, 190, 26, style="F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Arial", "B", 16)
+    pdf.set_xy(10, 14)
+    pdf.cell(190, 8, "BLOUNT COUNTY SCHOOLS", ln=True, align="C")
+    pdf.set_font("Arial", "", 11)
+    pdf.cell(190, 7, "Research Review Portal -- Pre-Screening Approval Certificate", ln=True, align="C")
+
+    pdf.ln(12)
+
+    # Status Box (Green Tint)
+    pdf.set_fill_color(232, 245, 233)
+    pdf.set_draw_color(46, 125, 50)
+    pdf.rect(10, 42, 190, 24, style="DF")
+    pdf.set_text_color(27, 94, 32)
+    pdf.set_font("Arial", "B", 13)
+    pdf.set_xy(14, 46)
+    pdf.cell(182, 7, "PRE-SCREENING STATUS: PASSED", ln=True)
+    pdf.set_font("Arial", "", 10)
+    pdf.set_x(14)
+    pdf.cell(182, 6, f"Date Screened: {screen_date}   |   Researcher Track: {sanitize_pdf_text(mode)}", ln=True)
+
+    pdf.ln(10)
+    pdf.set_text_color(33, 33, 33)
+
+    # Verification Statement
+    pdf.set_font("Arial", "B", 12)
+    pdf.cell(0, 8, "Compliance Verification Summary", ln=True)
+    pdf.set_font("Arial", "", 10)
+    verification_msg = (
+        "This document confirms that the researcher's submitted proposal packet, data collection "
+        "instruments, and participant consent forms were pre-screened through the Blount County Schools "
+        "(BCS) Research Review Portal. The artifacts demonstrated alignment with BCS Board Policy 6.4001, "
+        "the BCS Regulations and Procedures for Conducting Research Studies, and applicable federal privacy "
+        "and ethical standards."
+    )
+    pdf.multi_cell(0, 6, sanitize_pdf_text(verification_msg))
+
+    pdf.ln(6)
+
+    # Track-Specific Next Steps
+    pdf.set_font("Arial", "B", 12)
+    pdf.cell(0, 8, "Required Next Steps for Official Approval", ln=True)
+    pdf.set_font("Arial", "", 10)
+
+    if mode == "AP Research Student":
+        steps = [
+            "1. Confirm File Naming Conventions: Verify that all final PDF files follow the required format (Last name, First name - [Document Type].pdf).",
+            "2. Submit to School IRB Committee: Submit this Pre-Screening Approval Certificate along with all screened PDF artifacts to your AP Research Teacher for review by your School IRB Committee. Do NOT send student proposals to the District office.",
+            "3. Obtain Site Permission: Once your School IRB Committee issues your official IRB Approval Letter, present it to your building-level head principal (if not part of the IRB committee) to request site permission before beginning any data collection."
+        ]
+    else:
+        steps = [
+            "1. Confirm File Naming & Sharing Settings: Ensure all documents follow the required naming convention (Lastname_Institution_Document_Year.pdf) and that any shared links have proper viewing permissions enabled.",
+            "2. Submit to District C&I Department: Email this Pre-Screening Approval Certificate along with your screened proposal packet, instruments, and consent forms to Research@blountk12.org.",
+            "3. District Review Schedule: External research proposals are reviewed no more than two (2) times per month and must be received no later than the first Monday of each month.",
+            "4. Site-Level Approval & Final Report: Upon receiving official District Committee approval, contact the principal(s) of the participating school(s) for final site-level approval prior to data collection. Send a copy of the completed study to Research@blountk12.org upon conclusion."
+        ]
+
+    for step in steps:
+        pdf.multi_cell(0, 6, sanitize_pdf_text(step))
+        pdf.ln(2)
+
+    pdf.ln(6)
+    pdf.set_draw_color(180, 180, 180)
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(4)
+
+    # Disclaimer Footer
+    pdf.set_font("Arial", "I", 9)
+    pdf.set_text_color(90, 90, 90)
+    disclaimer = (
+        "Note: This certificate verifies automated pre-screening compliance only and does not constitute "
+        "final approval to begin research. Data collection may not begin until official written approval "
+        "is granted by the School IRB Committee (AP Research) or the BCS District Research Committee and "
+        "building principal (External Researchers)."
+    )
+    pdf.multi_cell(0, 5, sanitize_pdf_text(disclaimer))
+
+    raw_out = pdf.output(dest="S")
+    if isinstance(raw_out, str):
+        return raw_out.encode("latin-1")
+    return bytes(raw_out)
 
 # ==========================================
 # MODE A: AP RESEARCH STUDENT
@@ -346,7 +449,6 @@ if st.button("Run Compliance Check"):
         
         status.info(f"📤 Sending {total_chars} characters to Gemini AI...")
 
-        # Active, high-throughput models (ordered by speed/efficiency)
         target_models = [
             "gemini-3.5-flash-lite",
             "gemini-4-hydrogen",
@@ -373,40 +475,81 @@ if st.button("Run Compliance Check"):
                     continue
 
         if success and response:
-            st.toast(f"✅ Connected to: {connected_model}", icon="⚡")
-            status.success("✅ Analysis Complete!")
-            st.markdown("---")
-            st.markdown(response.text)
+            # Clear the progress banner (no confusing green box on completion)
+            status.empty()
+            st.toast(f"Connected to: {connected_model}", icon="⚡")
             
-            st.markdown("---")
-            st.subheader("📬 Next Steps")
+            result_text = response.text
+            is_passed = (
+                ("✅ PASS" in result_text or "✅ RECOMMEND FOR REVIEW" in result_text)
+                and "❌ REVISION NEEDED" not in result_text
+            )
             
-            if user_mode == "AP Research Student":
-                st.success("""
-                **✅ If all of your artifacts have passed:**
-                1. Submit your screened files to your **AP Research Teacher / School IRB** for final approval.
-                2. Ensure all file naming conventions are correct before submission.
-                """)
-                st.error("""
-                **❌ If your Status is REVISION NEEDED:**
-                * Review the "Action Plan" above.
-                * Edit your documents to address the missing policy requirements.
-                * **Re-run this check** until you get a PASS status.
-                """)
-            else: 
-                st.success("""
-                **✅ If all of your artifacts have passed:**
-                Please email your screened files to Blount County Schools (**research@blountk12.org**) for final approval. 
-                *⚠️ Make sure that all file sharing options have been addressed prior to your email submission.*
-                """)
-                st.error("""
-                **❌ If the Analysis says "REVISION NEEDED":**
-                Please correct the items listed in the checklist above before emailing the district. 
-                **Non-compliant proposals will be automatically returned.**
-                """)
+            st.session_state["screening_result"] = {
+                "text": result_text,
+                "passed": is_passed,
+                "mode": user_mode,
+                "date": datetime.now().strftime("%B %d, %Y")
+            }
         else:
             status.error("❌ Connection Failed")
             st.error("""
             **All models failed.** Please check your Quota usage at https://ai.google.dev/usage. 
             You may need to create a new API Key if your daily limit is reached.
             """)
+
+# ==========================================
+# DISPLAY RESULTS & COLOR-CODED STATUS
+# ==========================================
+if "screening_result" in st.session_state and st.session_state["screening_result"]["mode"] == user_mode:
+    res = st.session_state["screening_result"]
+    
+    st.markdown("---")
+    st.caption("Screening Complete — Review your color-coded status below.")
+    
+    # 1. COLOR-CODED STATUS BANNER & PDF DOWNLOAD
+    if res["passed"]:
+        st.success("🟢 **STATUS: PASSED** — Pre-screening requirements met! Download your approval certificate below.")
+        
+        pdf_bytes = generate_approval_pdf(res["mode"], res["date"])
+        file_prefix = "BCS_AP_Research" if res["mode"] == "AP Research Student" else "BCS_External_Research"
+        
+        st.download_button(
+            label="📄 Download Pre-Screening Approval Certificate (PDF)",
+            data=pdf_bytes,
+            file_name=f"{file_prefix}_Approval_Certificate.pdf",
+            mime="application/pdf",
+            type="primary"
+        )
+    else:
+        st.error("🔴 **STATUS: REVISION NEEDED** — Please review and address the action items below before submitting.")
+
+    # 2. AI FEEDBACK DETAILS
+    st.markdown(res["text"])
+    
+    # 3. TAILORED NEXT STEPS (MATCHING OUTCOME)
+    st.markdown("---")
+    st.subheader("📬 Next Steps")
+    
+    if res["passed"]:
+        if user_mode == "AP Research Student":
+            st.info("""
+            **Your artifacts passed pre-screening:**
+            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
+            2. Submit your certificate and screened files to your **AP Research Teacher / School IRB** for final approval.
+            3. Ensure all file naming conventions are correct before submission.
+            """)
+        else:
+            st.info("""
+            **Your artifacts passed pre-screening:**
+            1. Download your **Pre-Screening Approval Certificate (PDF)** above.
+            2. Email your certificate and screened files to Blount County Schools (**Research@blountk12.org**) for final District Committee review.
+            *⚠️ Make sure all file-sharing permissions are properly set prior to emailing.*
+            """)
+    else:
+        st.warning("""
+        **Action Required:**
+        * Review every bullet point in the **Action Plan** above.
+        * Update your original documents to address the missing policy or procedural requirements, and save them as new PDFs.
+        * **Re-run this check** until you receive a green **PASSED** status and your downloadable approval certificate.
+        """)
